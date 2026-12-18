@@ -1,7 +1,9 @@
 package com.rebuild.web.user.signup;
 
 import cn.devezhao.commons.web.ServletUtils;
+import com.rebuild.api.RespBody;
 import com.rebuild.core.Application;
+import com.rebuild.core.cache.CacheTemplate;
 import com.rebuild.core.privileges.bizz.User;
 import com.rebuild.core.privileges.bizz.ZeroEntry;
 import com.rebuild.utils.AppUtils;
@@ -16,9 +18,11 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.net.URLEncoder;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
- * 网页统一登录。不改原来的密码登录，鸿蒙 App 继续走 /user/user-login。
+ * 网页和鸿蒙 App 的统一登录。密码登录仍走原来的入口。
  */
 @Slf4j
 @Controller
@@ -28,6 +32,9 @@ public class SsoLoginController extends LoginAction {
     private static final String SK_SSO_STATE = "ssoOidcState";
     private static final String SK_SSO_VERIFIER = "ssoOidcVerifier";
     private static final String SK_SSO_NEXT = "ssoOidcNext";
+    private static final String CK_APP_STATE = "SSOAPP:STATE:";
+    private static final String CK_APP_TICKET = "SSOAPP:TICKET:";
+    private static final String APP_CALLBACK = "wmsark://sso/done";
 
     @GetMapping("sso/start")
     public void start(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -55,6 +62,27 @@ public class SsoLoginController extends LoginAction {
         }
     }
 
+    @GetMapping("sso/app/start")
+    public void appStart(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        if (!SsoOidcClient.isConfigured()) {
+            writeJson(response, RespBody.error("统一登录未配置"));
+            return;
+        }
+
+        try {
+            String state = SsoOidcClient.randomUrlToken();
+            String nonce = SsoOidcClient.randomUrlToken();
+            String verifier = SsoOidcClient.randomUrlToken();
+            Application.getCommonsCache().put(CK_APP_STATE + state, verifier, CacheTemplate.TS_MINTE * 10);
+            Map<String, Object> data = new HashMap<String, Object>();
+            data.put("authorizeUrl", SsoOidcClient.buildAuthorizeUrl(state, nonce, verifier));
+            writeJson(response, RespBody.ok(data));
+        } catch (Exception ex) {
+            log.error("发起 App 统一登录失败", ex);
+            writeJson(response, RespBody.error("无法发起统一登录"));
+        }
+    }
+
     @GetMapping("sso/callback")
     public void callback(HttpServletRequest request, HttpServletResponse response) throws IOException {
         if (!SsoOidcClient.isConfigured()) {
@@ -62,23 +90,31 @@ public class SsoLoginController extends LoginAction {
             return;
         }
 
+        String state = getParameter(request, "state");
+        String cachedVerifier = StringUtils.isBlank(state) ? null : Application.getCommonsCache().get(CK_APP_STATE + state);
+        boolean mobile = StringUtils.isNotBlank(cachedVerifier);
+        if (mobile) Application.getCommonsCache().evict(CK_APP_STATE + state);
+
         String error = getParameter(request, "error");
         if (StringUtils.isNotBlank(error)) {
-            redirectLogin(response, StringUtils.defaultIfBlank(getParameter(request, "error_description"), "统一登录被拒绝"));
+            redirectSsoFailure(response, mobile, StringUtils.defaultIfBlank(getParameter(request, "error_description"), "统一登录被拒绝"));
             return;
         }
 
         String code = getParameter(request, "code");
-        String state = getParameter(request, "state");
         String expectedState = (String) ServletUtils.getSessionAttribute(request, SK_SSO_STATE);
         String verifier = (String) ServletUtils.getSessionAttribute(request, SK_SSO_VERIFIER);
         String nexturl = (String) ServletUtils.getSessionAttribute(request, SK_SSO_NEXT);
         ServletUtils.setSessionAttribute(request, SK_SSO_STATE, null);
         ServletUtils.setSessionAttribute(request, SK_SSO_VERIFIER, null);
         ServletUtils.setSessionAttribute(request, SK_SSO_NEXT, null);
+        if (mobile) {
+            expectedState = state;
+            verifier = cachedVerifier;
+        }
 
         if (StringUtils.isBlank(code) || StringUtils.isBlank(state) || !state.equals(expectedState) || StringUtils.isBlank(verifier)) {
-            redirectLogin(response, "统一登录状态无效，请重试");
+            redirectSsoFailure(response, mobile, "统一登录状态无效，请重试");
             return;
         }
 
@@ -88,7 +124,14 @@ public class SsoLoginController extends LoginAction {
 
             if (!loginUser.isActive()
                     || !Application.getPrivilegesManager().allow(loginUser.getId(), ZeroEntry.AllowLogin)) {
-                redirectLogin(response, "用户未激活或不允许登录");
+                redirectSsoFailure(response, mobile, "用户未激活或不允许登录");
+                return;
+            }
+
+            if (mobile) {
+                String ticket = SsoOidcClient.randomUrlToken();
+                Application.getCommonsCache().put(CK_APP_TICKET + ticket, loginUser.getId().toLiteral(), CacheTemplate.TS_MINTE * 2);
+                writeAppReturn(response, "?ticket=" + URLEncoder.encode(ticket, "UTF-8"));
                 return;
             }
 
@@ -96,7 +139,39 @@ public class SsoLoginController extends LoginAction {
             response.sendRedirect(resolveNextUrl(nexturl));
         } catch (Exception ex) {
             log.error("统一登录回调失败", ex);
-            redirectLogin(response, StringUtils.defaultIfBlank(ex.getMessage(), "统一登录失败"));
+            redirectSsoFailure(response, mobile, StringUtils.defaultIfBlank(ex.getMessage(), "统一登录失败"));
+        }
+    }
+
+    @GetMapping("sso/app/finish")
+    public void appFinish(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String ticket = getParameter(request, "ticket");
+        if (StringUtils.isBlank(ticket)) {
+            writeJson(response, RespBody.error("统一登录票据无效"));
+            return;
+        }
+
+        String userLiteral = Application.getCommonsCache().get(CK_APP_TICKET + ticket);
+        Application.getCommonsCache().evict(CK_APP_TICKET + ticket);
+        if (StringUtils.isBlank(userLiteral)) {
+            writeJson(response, RespBody.error("统一登录已过期，请重试"));
+            return;
+        }
+
+        try {
+            User loginUser = Application.getUserStore().getUser(cn.devezhao.persist4j.engine.ID.valueOf(userLiteral));
+            if (loginUser == null || !loginUser.isActive()
+                    || !Application.getPrivilegesManager().allow(loginUser.getId(), ZeroEntry.AllowLogin)) {
+                writeJson(response, RespBody.error("用户未激活或不允许登录"));
+                return;
+            }
+
+            Map<String, Object> resMap = loginSuccessedH5(request, response, loginUser.getId());
+            resMap.put("email", StringUtils.defaultString(loginUser.getEmail()));
+            writeJson(response, RespBody.ok(resMap));
+        } catch (Exception ex) {
+            log.error("App 统一登录换票失败", ex);
+            writeJson(response, RespBody.error(StringUtils.defaultIfBlank(ex.getMessage(), "统一登录失败")));
         }
     }
 
@@ -107,8 +182,35 @@ public class SsoLoginController extends LoginAction {
         return nexturl;
     }
 
+    private void redirectSsoFailure(HttpServletResponse response, boolean mobile, String message) throws IOException {
+        if (mobile) {
+            writeAppReturn(response, "?error=" + URLEncoder.encode(StringUtils.defaultString(message), "UTF-8"));
+            return;
+        }
+        redirectLogin(response, message);
+    }
+
+    private void writeAppReturn(HttpServletResponse response, String query) throws IOException {
+        String target = APP_CALLBACK + query;
+        String htmlTarget = target.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;");
+        String jsTarget = target.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "").replace("\n", "");
+        response.setContentType("text/html;charset=UTF-8");
+        response.getWriter().write("<!doctype html><html><head><meta charset=\"utf-8\">"
+                + "<meta http-equiv=\"refresh\" content=\"0;url=" + htmlTarget + "\">"
+                + "<title>返回应用</title></head><body>"
+                + "<p>正在返回应用…</p>"
+                + "<p><a href=\"" + htmlTarget + "\">打开 wmsARK</a></p>"
+                + "<script>location.replace('" + jsTarget + "');</script>"
+                + "</body></html>");
+    }
+
     private void redirectLogin(HttpServletResponse response, String message) throws IOException {
         String encoded = URLEncoder.encode(StringUtils.defaultString(message), "UTF-8");
         response.sendRedirect(AppUtils.getContextPath("/user/login?ssoError=" + encoded));
+    }
+
+    private void writeJson(HttpServletResponse response, RespBody body) throws IOException {
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write(body.toJSONString());
     }
 }
