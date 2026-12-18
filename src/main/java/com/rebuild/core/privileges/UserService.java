@@ -80,6 +80,22 @@ public class UserService extends BaseService {
     }
 
     /**
+     * 统一登录首次进入时创建已启用用户。不发送初始密码，也不要求首次改密。
+     *
+     * @param record
+     * @return
+     */
+    public ID createSsoUser(Record record) {
+        UserContextHolder.setUser(SYSTEM_USER);
+        try {
+            record.setBoolean("isDisabled", Boolean.FALSE);
+            return create(record, false).getPrimary();
+        } finally {
+            UserContextHolder.clearUser();
+        }
+    }
+
+    /**
      * @param record
      * @param notifyUser
      * @return

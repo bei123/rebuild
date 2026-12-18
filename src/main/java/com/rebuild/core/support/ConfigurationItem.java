@@ -166,6 +166,8 @@ public enum ConfigurationItem {
     SsoClientId,
     SsoClientSecret,
     SsoRedirectUri,
+    SsoDefaultRole("pub"),
+    SsoDefaultDept("总部"),
 
     ;
 

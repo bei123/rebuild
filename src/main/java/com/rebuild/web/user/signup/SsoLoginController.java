@@ -1,6 +1,5 @@
 package com.rebuild.web.user.signup;
 
-import cn.devezhao.bizz.security.member.NoMemberFoundException;
 import cn.devezhao.commons.web.ServletUtils;
 import com.rebuild.core.Application;
 import com.rebuild.core.privileges.bizz.User;
@@ -85,13 +84,7 @@ public class SsoLoginController extends LoginAction {
 
         try {
             String email = SsoOidcClient.exchangeCodeForEmail(code, verifier);
-            User loginUser;
-            try {
-                loginUser = Application.getUserStore().getUserByEmail(email);
-            } catch (NoMemberFoundException ex) {
-                redirectLogin(response, "该邮箱未绑定 WMS 账号");
-                return;
-            }
+            User loginUser = SsoUserProvisioner.ensureUser(email);
 
             if (!loginUser.isActive()
                     || !Application.getPrivilegesManager().allow(loginUser.getId(), ZeroEntry.AllowLogin)) {

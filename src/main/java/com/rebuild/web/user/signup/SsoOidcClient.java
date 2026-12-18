@@ -54,6 +54,14 @@ public final class SsoOidcClient {
         return config("SsoRedirectUri", ConfigurationItem.SsoRedirectUri);
     }
 
+    public static String defaultRoleName() {
+        return defaultName("SsoDefaultRole", ConfigurationItem.SsoDefaultRole, "pub");
+    }
+
+    public static String defaultDeptName() {
+        return defaultName("SsoDefaultDept", ConfigurationItem.SsoDefaultDept, "总部");
+    }
+
     public static String randomUrlToken() {
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
@@ -142,6 +150,11 @@ public final class SsoOidcClient {
         DISCOVERY_ISSUER = issuer;
         DISCOVERY_EXPIRES_AT = now + 10 * 60 * 1000L;
         return json;
+    }
+
+    private static String defaultName(String key, ConfigurationItem item, String fallback) {
+        String value = config(key, item);
+        return StringUtils.isBlank(value) ? fallback : value.trim();
     }
 
     private static String config(String key, ConfigurationItem item) {

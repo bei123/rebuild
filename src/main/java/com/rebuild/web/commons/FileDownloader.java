@@ -125,18 +125,20 @@ public class FileDownloader extends BaseController {
             }
 
         } else {
-            // 特殊字符文件名
-            String[] path = filepath.split("/");
-            path[path.length - 1] = CodecUtils.urlEncode(path[path.length - 1]);
-            path[path.length - 1] = path[path.length - 1].replace("+", "%20");
-            filepath = StringUtils.join(path, "/");
-
+            // 页面是 HTTPS，存储地址可以是 HTTP。由服务端取图再返回，避免浏览器拦截跳转。
+            String remotePath = QiniuCloud.encodeUrl(filepath);
             if (imageView2 != null) {
-                filepath += "?" + imageView2;
+                remotePath += "?" + imageView2;
             }
 
-            String privateUrl = QiniuCloud.instance().makeUrl(filepath, (int) (cacheTime * 60 * 1.2));
-            response.sendRedirect(privateUrl);
+            String fileName = QiniuCloud.parseFileName(filepath);
+            String mimeType = request.getServletContext().getMimeType(fileName);
+            if (mimeType != null) {
+                response.setContentType(mimeType);
+            }
+
+            String privateUrl = QiniuCloud.instance().makeUrl(remotePath, (int) (cacheTime * 60 * 1.2));
+            streamRemoteFile(privateUrl, response);
         }
     }
 
@@ -189,7 +191,7 @@ public class FileDownloader extends BaseController {
         ServletUtils.setNoCacheHeaders(response);
 
         if (!temp && !data41 && QiniuCloud.instance().available()) {
-            String privateUrl = QiniuCloud.instance().makeUrl(filepath);
+            String privateUrl = QiniuCloud.instance().makeUrl(QiniuCloud.encodeUrl(CodecUtils.urlDecode(filepath)));
             if (!inline) privateUrl += "&attname=" + CodecUtils.urlEncode(attname);
             response.sendRedirect(privateUrl);
         } else {
@@ -386,6 +388,36 @@ public class FileDownloader extends BaseController {
         }
         os.flush();
         return true;
+    }
+
+    /**
+     * 从云存储取回文件并写给浏览器。不把浏览器重定向到 HTTP 存储地址。
+     */
+    private void streamRemoteFile(String privateUrl, HttpServletResponse response) throws IOException {
+        okhttp3.Request remoteRequest = new okhttp3.Request.Builder().url(privateUrl).get().build();
+        try (okhttp3.Response remote = OkHttpUtils.getHttpClient().newCall(remoteRequest).execute()) {
+            if (!remote.isSuccessful() || remote.body() == null) {
+                log.warn("Cloud file unavailable : {}", remote.code());
+                response.sendError(HttpStatus.NOT_FOUND.value());
+                return;
+            }
+
+            if (response.getContentType() == null && remote.body().contentType() != null) {
+                response.setContentType(remote.body().contentType().toString());
+            }
+            long length = remote.body().contentLength();
+            if (length > 0) response.setHeader("Content-Length", String.valueOf(length));
+
+            try (InputStream is = remote.body().byteStream()) {
+                OutputStream os = response.getOutputStream();
+                byte[] buffer = new byte[1024 * 64];
+                int count;
+                while ((count = is.read(buffer)) != -1) {
+                    os.write(buffer, 0, count);
+                }
+                os.flush();
+            }
+        }
     }
 
     /**
