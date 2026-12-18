@@ -161,6 +161,12 @@ public enum ConfigurationItem {
     MysqldumpBin,                   // mysqldump 命令
     UnsafeImgAccess(false), // 不安全图片访问
 
+    // 统一登录（Casdoor）
+    SsoIssuer,
+    SsoClientId,
+    SsoClientSecret,
+    SsoRedirectUri,
+
     ;
 
     /**

@@ -147,6 +147,8 @@ public class LoginController extends LoginAction {
         }
 
         mv.getModelMap().put("UsersMsg", SysbaseHeartbeat.getUsersDanger());
+        mv.getModel().put("ssoEnabled", SsoOidcClient.isConfigured());
+        mv.getModel().put("ssoError", getParameter(request, "ssoError"));
         return mv;
     }
 
