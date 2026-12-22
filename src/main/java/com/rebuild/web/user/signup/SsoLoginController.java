@@ -22,7 +22,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 网页和鸿蒙 App 的统一登录。密码登录仍走原来的入口。
+ * 网页、鸿蒙 App 和 iOS App 的统一登录。密码登录仍走原来的入口。
  */
 @Slf4j
 @Controller
@@ -33,8 +33,11 @@ public class SsoLoginController extends LoginAction {
     private static final String SK_SSO_VERIFIER = "ssoOidcVerifier";
     private static final String SK_SSO_NEXT = "ssoOidcNext";
     private static final String CK_APP_STATE = "SSOAPP:STATE:";
+    private static final String CK_APP_CALLBACK = "SSOAPP:CALLBACK:";
     private static final String CK_APP_TICKET = "SSOAPP:TICKET:";
     private static final String APP_CALLBACK = "wmsark://sso/done";
+    private static final String IOS_CALLBACK = "wmsios://sso/done";
+    private static final String IOS_CLIENT = "RB/Mobile-SwiftUI";
 
     @GetMapping("sso/start")
     public void start(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -74,6 +77,7 @@ public class SsoLoginController extends LoginAction {
             String nonce = SsoOidcClient.randomUrlToken();
             String verifier = SsoOidcClient.randomUrlToken();
             Application.getCommonsCache().put(CK_APP_STATE + state, verifier, CacheTemplate.TS_MINTE * 10);
+            Application.getCommonsCache().put(CK_APP_CALLBACK + state, resolveAppCallback(request), CacheTemplate.TS_MINTE * 10);
             Map<String, Object> data = new HashMap<String, Object>();
             data.put("authorizeUrl", SsoOidcClient.buildAuthorizeUrl(state, nonce, verifier));
             writeJson(response, RespBody.ok(data));
@@ -92,12 +96,16 @@ public class SsoLoginController extends LoginAction {
 
         String state = getParameter(request, "state");
         String cachedVerifier = StringUtils.isBlank(state) ? null : Application.getCommonsCache().get(CK_APP_STATE + state);
+        String cachedCallback = StringUtils.isBlank(state) ? null : Application.getCommonsCache().get(CK_APP_CALLBACK + state);
         boolean mobile = StringUtils.isNotBlank(cachedVerifier);
-        if (mobile) Application.getCommonsCache().evict(CK_APP_STATE + state);
+        if (mobile) {
+            Application.getCommonsCache().evict(CK_APP_STATE + state);
+            Application.getCommonsCache().evict(CK_APP_CALLBACK + state);
+        }
 
         String error = getParameter(request, "error");
         if (StringUtils.isNotBlank(error)) {
-            redirectSsoFailure(response, mobile, StringUtils.defaultIfBlank(getParameter(request, "error_description"), "统一登录被拒绝"));
+            redirectSsoFailure(response, mobile, cachedCallback, StringUtils.defaultIfBlank(getParameter(request, "error_description"), "统一登录被拒绝"));
             return;
         }
 
@@ -114,7 +122,7 @@ public class SsoLoginController extends LoginAction {
         }
 
         if (StringUtils.isBlank(code) || StringUtils.isBlank(state) || !state.equals(expectedState) || StringUtils.isBlank(verifier)) {
-            redirectSsoFailure(response, mobile, "统一登录状态无效，请重试");
+            redirectSsoFailure(response, mobile, cachedCallback, "统一登录状态无效，请重试");
             return;
         }
 
@@ -124,14 +132,14 @@ public class SsoLoginController extends LoginAction {
 
             if (!loginUser.isActive()
                     || !Application.getPrivilegesManager().allow(loginUser.getId(), ZeroEntry.AllowLogin)) {
-                redirectSsoFailure(response, mobile, "用户未激活或不允许登录");
+                redirectSsoFailure(response, mobile, cachedCallback, "用户未激活或不允许登录");
                 return;
             }
 
             if (mobile) {
                 String ticket = SsoOidcClient.randomUrlToken();
                 Application.getCommonsCache().put(CK_APP_TICKET + ticket, loginUser.getId().toLiteral(), CacheTemplate.TS_MINTE * 2);
-                writeAppReturn(response, "?ticket=" + URLEncoder.encode(ticket, "UTF-8"));
+                writeAppReturn(response, cachedCallback, "?ticket=" + URLEncoder.encode(ticket, "UTF-8"));
                 return;
             }
 
@@ -139,7 +147,7 @@ public class SsoLoginController extends LoginAction {
             response.sendRedirect(resolveNextUrl(nexturl));
         } catch (Exception ex) {
             log.error("统一登录回调失败", ex);
-            redirectSsoFailure(response, mobile, StringUtils.defaultIfBlank(ex.getMessage(), "统一登录失败"));
+            redirectSsoFailure(response, mobile, cachedCallback, StringUtils.defaultIfBlank(ex.getMessage(), "统一登录失败"));
         }
     }
 
@@ -182,24 +190,38 @@ public class SsoLoginController extends LoginAction {
         return nexturl;
     }
 
-    private void redirectSsoFailure(HttpServletResponse response, boolean mobile, String message) throws IOException {
+    private void redirectSsoFailure(HttpServletResponse response, boolean mobile, String callback, String message) throws IOException {
         if (mobile) {
-            writeAppReturn(response, "?error=" + URLEncoder.encode(StringUtils.defaultString(message), "UTF-8"));
+            writeAppReturn(response, callback, "?error=" + URLEncoder.encode(StringUtils.defaultString(message), "UTF-8"));
             return;
         }
         redirectLogin(response, message);
     }
 
-    private void writeAppReturn(HttpServletResponse response, String query) throws IOException {
-        String target = APP_CALLBACK + query;
+    private String resolveAppCallback(HttpServletRequest request) {
+        String app = getParameter(request, "app");
+        String client = request.getHeader("X-Client");
+        if ("ios".equalsIgnoreCase(app) || IOS_CLIENT.equalsIgnoreCase(client)) return IOS_CALLBACK;
+        return APP_CALLBACK;
+    }
+
+    private String normalizeAppCallback(String callback) {
+        if (IOS_CALLBACK.equals(callback)) return IOS_CALLBACK;
+        return APP_CALLBACK;
+    }
+
+    private void writeAppReturn(HttpServletResponse response, String callback, String query) throws IOException {
+        String safeCallback = normalizeAppCallback(callback);
+        String target = safeCallback + query;
         String htmlTarget = target.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;");
         String jsTarget = target.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "").replace("\n", "");
+        String appName = IOS_CALLBACK.equals(safeCallback) ? "WMS" : "wmsARK";
         response.setContentType("text/html;charset=UTF-8");
         response.getWriter().write("<!doctype html><html><head><meta charset=\"utf-8\">"
                 + "<meta http-equiv=\"refresh\" content=\"0;url=" + htmlTarget + "\">"
                 + "<title>返回应用</title></head><body>"
                 + "<p>正在返回应用…</p>"
-                + "<p><a href=\"" + htmlTarget + "\">打开 wmsARK</a></p>"
+                + "<p><a href=\"" + htmlTarget + "\">打开 " + appName + "</a></p>"
                 + "<script>location.replace('" + jsTarget + "');</script>"
                 + "</body></html>");
     }
