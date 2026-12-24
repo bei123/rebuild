@@ -7,7 +7,6 @@ import com.rebuild.core.cache.CacheTemplate;
 import com.rebuild.core.privileges.bizz.User;
 import com.rebuild.core.privileges.bizz.ZeroEntry;
 import com.rebuild.utils.AppUtils;
-import com.rebuild.utils.CommonsUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang.StringUtils;
 import org.springframework.stereotype.Controller;
@@ -35,9 +34,7 @@ public class SsoLoginController extends LoginAction {
     private static final String CK_APP_STATE = "SSOAPP:STATE:";
     private static final String CK_APP_CALLBACK = "SSOAPP:CALLBACK:";
     private static final String CK_APP_TICKET = "SSOAPP:TICKET:";
-    private static final String APP_CALLBACK = "wmsark://sso/done";
-    private static final String IOS_CALLBACK = "wmsios://sso/done";
-    private static final String IOS_CLIENT = "RB/Mobile-SwiftUI";
+    private static final String IOS_CALLBACK = SsoRedirects.IOS_CALLBACK;
 
     @GetMapping("sso/start")
     public void start(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -77,7 +74,9 @@ public class SsoLoginController extends LoginAction {
             String nonce = SsoOidcClient.randomUrlToken();
             String verifier = SsoOidcClient.randomUrlToken();
             Application.getCommonsCache().put(CK_APP_STATE + state, verifier, CacheTemplate.TS_MINTE * 10);
-            Application.getCommonsCache().put(CK_APP_CALLBACK + state, resolveAppCallback(request), CacheTemplate.TS_MINTE * 10);
+            Application.getCommonsCache().put(CK_APP_CALLBACK + state,
+                    SsoRedirects.resolveAppCallback(getParameter(request, "app"), request.getHeader("X-Client")),
+                    CacheTemplate.TS_MINTE * 10);
             Map<String, Object> data = new HashMap<String, Object>();
             data.put("authorizeUrl", SsoOidcClient.buildAuthorizeUrl(state, nonce, verifier));
             writeJson(response, RespBody.ok(data));
@@ -185,9 +184,7 @@ public class SsoLoginController extends LoginAction {
 
     private String resolveNextUrl(String nexturl) {
         String homeUrl = AppUtils.getContextPath("/dashboard/home");
-        if (StringUtils.isBlank(nexturl) || CommonsUtils.isExternalUrl(nexturl)) return homeUrl;
-        if ("../dashboard/home".equals(nexturl) || "/dashboard/home".equals(nexturl)) return homeUrl;
-        return nexturl;
+        return SsoRedirects.resolveNextUrl(nexturl, homeUrl);
     }
 
     private void redirectSsoFailure(HttpServletResponse response, boolean mobile, String callback, String message) throws IOException {
@@ -198,20 +195,8 @@ public class SsoLoginController extends LoginAction {
         redirectLogin(response, message);
     }
 
-    private String resolveAppCallback(HttpServletRequest request) {
-        String app = getParameter(request, "app");
-        String client = request.getHeader("X-Client");
-        if ("ios".equalsIgnoreCase(app) || IOS_CLIENT.equalsIgnoreCase(client)) return IOS_CALLBACK;
-        return APP_CALLBACK;
-    }
-
-    private String normalizeAppCallback(String callback) {
-        if (IOS_CALLBACK.equals(callback)) return IOS_CALLBACK;
-        return APP_CALLBACK;
-    }
-
     private void writeAppReturn(HttpServletResponse response, String callback, String query) throws IOException {
-        String safeCallback = normalizeAppCallback(callback);
+        String safeCallback = SsoRedirects.normalizeAppCallback(callback);
         String target = safeCallback + query;
         String htmlTarget = target.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;");
         String jsTarget = target.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "").replace("\n", "");
