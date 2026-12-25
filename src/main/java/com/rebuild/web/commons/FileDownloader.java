@@ -19,6 +19,7 @@ import com.rebuild.core.support.ConfigurationItem;
 import com.rebuild.core.support.RebuildConfiguration;
 import com.rebuild.core.support.i18n.Language;
 import com.rebuild.core.support.integration.QiniuCloud;
+import com.rebuild.core.support.integration.QiniuUrls;
 import com.rebuild.utils.AppUtils;
 import com.rebuild.utils.CommonsUtils;
 import com.rebuild.utils.OkHttpUtils;
@@ -191,7 +192,7 @@ public class FileDownloader extends BaseController {
         ServletUtils.setNoCacheHeaders(response);
 
         if (!temp && !data41 && QiniuCloud.instance().available()) {
-            String privateUrl = QiniuCloud.instance().makeUrl(encodeQiniuPath(filepath));
+            String privateUrl = QiniuCloud.instance().makeUrl(QiniuUrls.encodeDownloadPath(filepath));
             if (!inline) privateUrl += "&attname=" + CodecUtils.urlEncode(attname);
             response.sendRedirect(privateUrl);
         } else {
@@ -388,21 +389,6 @@ public class FileDownloader extends BaseController {
         }
         os.flush();
         return true;
-    }
-
-    /**
-     * 把请求路径编成七牛可签名的地址。容器可能已经解码，只有仍带 % 转义时才再解码，避免把 + 当成空格。
-     */
-    private static String encodeQiniuPath(String filepath) {
-        String decoded = filepath;
-        if (filepath != null && filepath.indexOf('%') >= 0) {
-            try {
-                decoded = CodecUtils.urlDecode(filepath);
-            } catch (RuntimeException ignored) {
-                decoded = filepath;
-            }
-        }
-        return QiniuCloud.encodeUrl(decoded);
     }
 
     /**

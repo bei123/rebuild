@@ -8,7 +8,6 @@ See LICENSE and COMMERCIAL in the project root for license information.
 package com.rebuild.core.support.integration;
 
 import cn.devezhao.commons.CalendarUtils;
-import cn.devezhao.commons.CodecUtils;
 import cn.hutool.core.io.FileUtil;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
@@ -431,17 +430,7 @@ public class QiniuCloud {
      * @return
      */
     public static String encodeUrl(String url) {
-        if (StringUtils.isBlank(url)) return url;
-
-        String[] urlSplit = url.split("/");
-        for (int i = 0; i < urlSplit.length; i++) {
-            String e = CodecUtils.urlEncode(urlSplit[i]);
-            if (e.contains("+")) {
-                e = e.replace("+", "%20");
-            }
-            urlSplit[i] = e;
-        }
-        return StringUtils.join(urlSplit, "/");
+        return QiniuUrls.encodeUrl(url);
     }
 
     /**
